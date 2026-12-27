@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "restartfu-discord-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Discord REST MCP server with verbatim token authentication"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 authors = [{name = "RestartFU"}]
-dependencies = ["mcp>=1.12,<2", "httpx>=0.28,<1"]
+dependencies = ["mcp>=1.30,<2", "httpx>=0.28,<1"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.11"]

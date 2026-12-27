@@ -1,21 +1,33 @@
-"""Stdio MCP tools. Credentials stay in the process environment."""
+"""Discord MCP tools over stdio or shared HTTP. Credentials stay in the process environment."""
 
+import argparse
+import asyncio
+import hmac
+import os
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
+import uvicorn
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from starlette.responses import JSONResponse
 
 from discord_mcp.client import DiscordClient
 
 Snowflake = Annotated[str, Field(pattern=r"^[0-9]{1,20}$")]
 PageSize = Annotated[int, Field(ge=1, le=100)]
+MAX_HTTP_BODY = 16 * 1024 * 1024
+
+_shared_client: DiscordClient | None = None
 
 
 @asynccontextmanager
 async def lifespan(server):
+    if _shared_client is not None:
+        yield _shared_client
+        return
     client = DiscordClient()
     try:
         yield client
@@ -343,9 +355,66 @@ async def create_invite(ctx: Context, channel_id: Snowflake, data: dict[str, Any
     return await client(ctx).request("POST", f"/channels/{channel_id}/invites", body=data)
 
 
+class RequireKey:
+    def __init__(self, app, key: str):
+        self.app = app
+        self.expected = f"Bearer {key}".encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            supplied = dict(scope["headers"]).get(b"authorization", b"")
+            if not hmac.compare_digest(supplied, self.expected):
+                response = JSONResponse({"error": "unauthorized"}, status_code=401)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def http_app(key: str):
+    mcp.settings.stateless_http = True
+    mcp.settings.json_response = True
+    mcp.settings.max_request_body_size = MAX_HTTP_BODY
+    mcp.settings.transport_security = None
+    return RequireKey(mcp.streamable_http_app(), key)
+
+
+async def serve_http(host: str, port: int, key: str):
+    global _shared_client
+    _shared_client = DiscordClient()
+    try:
+        config = uvicorn.Config(http_app(key), host=host, port=port, log_level="warning")
+        await uvicorn.Server(config).serve()
+    finally:
+        await _shared_client.close()
+        _shared_client = None
+
+
+def http_address(value: str) -> tuple[str, int]:
+    host, separator, port = value.rpartition(":")
+    if not separator or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise argparse.ArgumentTypeError("expected HOST:PORT, e.g. 127.0.0.1:8765")
+    return host.strip("[]"), int(port)
+
+
 def main():
-    """Run over stdio; stdout is reserved for MCP protocol messages."""
-    mcp.run(transport="stdio")
+    """Run over stdio, where stdout is reserved for MCP messages, or as a shared HTTP server."""
+    parser = argparse.ArgumentParser(prog="discord-mcp", description=__doc__)
+    parser.add_argument(
+        "--http",
+        metavar="HOST:PORT",
+        type=http_address,
+        help="serve every client from this process at http://HOST:PORT/mcp",
+    )
+    address = parser.parse_args().http
+    if address is None:
+        mcp.run(transport="stdio")
+        return
+    key = os.environ.get("DISCORD_MCP_KEY", "")
+    if len(key) < 32 or not key.isascii() or not key.isprintable() or " " in key:
+        parser.error(
+            "--http needs DISCORD_MCP_KEY, at least 32 printable characters without spaces"
+        )
+    asyncio.run(serve_http(*address, key))
 
 
 if __name__ == "__main__":

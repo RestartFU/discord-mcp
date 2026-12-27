@@ -32,7 +32,7 @@ class DiscordClient:
         self.http = httpx.AsyncClient(
             headers={
                 "Authorization": self.token,
-                "User-Agent": "DiscordBot (https://github.com/RestartFU/discord-mcp, 0.1.0)",
+                "User-Agent": "DiscordBot (https://github.com/RestartFU/discord-mcp, 0.2.0)",
             },
             timeout=30,
             follow_redirects=False,
